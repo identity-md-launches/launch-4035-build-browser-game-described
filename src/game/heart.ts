@@ -29,6 +29,7 @@ export class Heart {
   private spring = 0;
   private springing = 0;
   private flash = 0;
+  private readonly leaf: THREE.MeshStandardMaterial;
 
   constructor(kit: Kit, private readonly wall: Wall) {
     const rand = makeRng(8);
@@ -38,14 +39,15 @@ export class Heart {
     mound.castShadow = true;
     this.body.add(mound);
 
-    const leaf = new THREE.MeshStandardMaterial({ map: speckle(kit, 5), vertexColors: true, roughness: 0.7, side: THREE.DoubleSide, emissive: 0x4c6c10, emissiveIntensity: 0.55 });
+    const leaf = new THREE.MeshStandardMaterial({ map: speckle(kit, 5), vertexColors: true, roughness: 0.7, side: THREE.DoubleSide, emissive: 0x4c6c10, emissiveIntensity: 0.3 });
+    this.leaf = leaf;
     leaf.onBeforeCompile = (shader) => {
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <color_fragment>', 'diffuseColor.rgb *= mix( vec3( 0.05, 0.11, 0.015 ), vec3( 0.72, 0.92, 0.16 ), vColor.r );')
+        .replace('#include <color_fragment>', 'diffuseColor.rgb *= mix( vec3( 0.05, 0.11, 0.015 ), vec3( 0.50, 0.74, 0.10 ), vColor.r );')
         .replace('#include <normal_fragment_begin>', LEAF_NORMAL);
     };
-    const count = 150;
-    const tufts = new THREE.InstancedMesh(tuftGeometry(8, 6), leaf, count);
+    const count = 170;
+    const tufts = new THREE.InstancedMesh(tuftGeometry(11, 6), leaf, count);
     const m = new THREE.Matrix4();
     const n = new THREE.Vector3();
     const size = new THREE.Vector3();
@@ -147,6 +149,7 @@ export class Heart {
       bead.scale.setScalar(now);
       bead.visible = now > 0.03;
     });
-    this.light.intensity = dusk * 2.6 + this.flash * this.flash * (s.calm ? 1.5 : 6);
+    this.leaf.emissiveIntensity = 0.3 + dusk * 0.7;
+    this.light.intensity = dusk * 1.1 + this.flash * this.flash * (s.calm ? 1.5 : 6);
   }
 }

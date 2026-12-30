@@ -95,7 +95,7 @@ export class Drips {
     const stone = stoneSurface(kit, 71);
     const bark = barkSurface(kit, 72);
     const lipMat = new THREE.MeshStandardMaterial({ color: 0x8d8a7e, map: stone.map, normalMap: stone.normal, roughness: 0.55 });
-    const rootMat = new THREE.MeshStandardMaterial({ color: 0x8a6a4c, map: bark.map, normalMap: bark.normal, roughness: 0.7 });
+    const rootMat = new THREE.MeshStandardMaterial({ color: 0xb99a78, map: bark.map, normalMap: bark.normal, roughness: 0.7 });
     const clear = waterBead(kit, 73);
     const bead = new THREE.SphereGeometry(1, 16, 10);
     const n = new THREE.Vector3();
@@ -110,22 +110,39 @@ export class Drips {
       from.z = Math.max(from.z, at.z + 0.1);
       // Water comes off a jutting stone, or down the end of a root.
       if (i % 3 === 1) {
-        for (let k = 0; k < 4; k += 1) {
-          const s = k - 1.5;
-          // They start in the soil on top of the wall and come down over its shoulder.
-          const brow = heightAt(at.x + s * 0.5);
-          const start = new THREE.Vector3();
-          const bend = new THREE.Vector3();
-          wall.restAt(at.x + s * 0.5, brow + 0.75, start, n);
-          start.addScaledVector(n, -0.03);
-          wall.restAt(at.x + s * 0.42, brow - 0.15, bend, n);
-          bend.addScaledVector(n, 0.08);
-          const curve = new THREE.CatmullRomCurve3([
-            start, bend, new THREE.Vector3(at.x + s * 0.24, lerp(from.y, bend.y, 0.55), Math.max(from.z, lerp(from.z, bend.z, 0.5)) + 0.04),
-            new THREE.Vector3(at.x + s * 0.13, from.y + 0.35, from.z - 0.04), new THREE.Vector3(at.x + s * 0.04, from.y + (k === 1 ? 0.03 : 0.16 + k * 0.05), from.z),
-          ]);
-          const root = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.035 - k * 0.004, 6), rootMat);
+        // Ivy roots: out of the soil on top of the wall, over its shoulder and down the stones, holding close.
+        const hair = makeRng(300 + i);
+        for (let k = 0; k < 7; k += 1) {
+          const s = k - 3;
+          const brow = heightAt(at.x + s * 0.3) + 0.55;
+          const end = k === 3 ? place.v + FALL + 0.1 : place.v + FALL - 0.5 + hair() * 1.5;
+          const steps = 9;
+          const line: THREE.Vector3[] = [];
+          for (let step = 0; step <= steps; step += 1) {
+            const down = step / steps;
+            const spread = s * lerp(0.34, k === 3 ? 0 : 0.13, down) + Math.sin(down * 7 + k * 1.9) * 0.09;
+            const spot = new THREE.Vector3();
+            wall.restAt(at.x + spread, lerp(brow, end, down), spot, n);
+            line.push(spot.addScaledVector(n, step === 0 ? -0.05 : 0.035));
+          }
+          if (k === 3) line.push(from.clone().setY(from.y + 0.03));
+          const long = 40;
+          const thick = k === 3 ? 0.05 : 0.018 + hair() * 0.02;
+          const tube = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(line), long, 1, 6);
+          const curve = new THREE.CatmullRomCurve3(line);
+          const tp = tube.attributes.position;
+          const mid = new THREE.Vector3();
+          for (let ring = 0; ring <= long; ring += 1) {
+            curve.getPointAt(ring / long, mid);
+            const r = thick * lerp(1.15, 0.3, ring / long) * (1 + 0.16 * Math.sin(ring * 1.7 + k));
+            for (let c = 0; c <= 6; c += 1) {
+              const o = ring * 7 + c;
+              tp.setXYZ(o, mid.x + (tp.getX(o) - mid.x) * r, mid.y + (tp.getY(o) - mid.y) * r, mid.z + (tp.getZ(o) - mid.z) * r);
+            }
+          }
+          const root = new THREE.Mesh(tube, rootMat);
           root.castShadow = true;
+          root.receiveShadow = true;
           this.group.add(root);
         }
       } else {

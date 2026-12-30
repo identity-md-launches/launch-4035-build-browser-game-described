@@ -8,7 +8,7 @@ import type { Kit } from '../platform/kit/types';
 import type { Flowers } from './flowers';
 import type { MossField } from './moss';
 import { speckle, waterBead } from './textures';
-import { clamp, ease, lerp, smooth } from './util';
+import { clamp, ease, lerp, makeRng, smooth } from './util';
 import { farthest, REACH, type Place, type Wall } from './wall';
 
 export interface GuestWorld {
@@ -34,10 +34,47 @@ function part(g: THREE.BufferGeometry, tint: Tint): THREE.BufferGeometry {
   return flat;
 }
 
+/** Short hairs standing off a rounded shape, each the colour of the coat under it. back lays them toward -z, as feathers lie. */
+function coat(count: number, long: number, wide: number, back: number, tint: Tint, x: number, y: number, z: number, sx: number, sy: number, sz: number): THREE.BufferGeometry {
+  const rand = makeRng(count + Math.floor(sz * 1000));
+  const position: number[] = [];
+  const normal: number[] = [];
+  const uv: number[] = [];
+  const colour: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const h = 1 - ((i + 0.5) / count) * 2;
+    const a = i * 2.39996;
+    const r = Math.sqrt(1 - h * h);
+    const n = [(Math.cos(a) * r) / sx, h / sy, (Math.sin(a) * r) / sz];
+    const len = Math.hypot(n[0], n[1], n[2]);
+    const [nx, ny, nz] = [n[0] / len, n[1] / len, n[2] / len];
+    const px = x + Math.cos(a) * r * sx; const py = y + h * sy; const pz = z + Math.sin(a) * r * sz;
+    const l = long * (0.6 + rand() * 0.8);
+    // Across the hair: any way that is square to it.
+    const c = Math.cos(a * 3) * wide; const s = Math.sin(a * 3) * wide;
+    const shade = 0.72 + rand() * 0.6;
+    const t = tint(px, py, pz);
+    position.push(px + ny * c + nz * s, py - nx * c, pz - nx * s, px - ny * c - nz * s, py + nx * c, pz + nx * s);
+    position.push(px + nx * l + (rand() - 0.5) * l * 0.35, py + ny * l + (rand() - 0.5) * l * 0.35, pz + (nz - back) * l);
+    for (let k = 0; k < 3; k += 1) {
+      normal.push(nx, ny, nz);
+      uv.push(k * 0.4, k === 2 ? 1 : 0);
+      const lit = shade * (k === 2 ? 1.25 : 0.7);
+      colour.push(t[0] * lit, t[1] * lit, t[2] * lit);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(colour, 3));
+  return g;
+}
+
 const ball = (x: number, y: number, z: number, sx: number, sy: number, sz: number): THREE.BufferGeometry => new THREE.SphereGeometry(1, 20, 14).scale(sx, sy, sz).translate(x, y, z);
 
 function skin(kit: Kit, seed: number, roughness: number, relief: number): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ map: speckle(kit, seed), bumpMap: speckle(kit, seed + 1), bumpScale: relief, vertexColors: true, roughness });
+  return new THREE.MeshStandardMaterial({ map: speckle(kit, seed), bumpMap: speckle(kit, seed + 1), bumpScale: relief, vertexColors: true, roughness, side: THREE.DoubleSide });
 }
 
 function solid(parts: THREE.BufferGeometry[], material: THREE.Material): THREE.Mesh {
@@ -60,9 +97,13 @@ export class Bee {
   private shown = 0;
 
   constructor(kit: Kit, private readonly home: Place, private readonly seat: THREE.Vector3, private readonly flowers: Flowers) {
+    const rear: Tint = (x, y, z) => { const at = z + Math.sin(x * 70 + y * 50) * 0.007; return at > -0.1 && at < -0.035 ? [0.72, 0.36, 0.04] : at < -0.17 ? [0.8, 0.76, 0.66] : [0.05, 0.04, 0.035]; };
+    const front: Tint = (x, y, z) => (z + Math.sin(x * 80) * 0.007 > 0.06 ? [0.72, 0.36, 0.04] : [0.05, 0.04, 0.035]);
     const body = solid([
-      part(ball(0, 0, -0.07, 0.115, 0.11, 0.155), (x, y, z) => (z > -0.1 && z < -0.03 ? [0.9, 0.4, 0.025] : z < -0.165 ? [0.95, 0.92, 0.82] : [0.05, 0.04, 0.035])),
-      part(ball(0, 0.015, 0.09, 0.095, 0.095, 0.085), (x, y, z) => (z > 0.05 ? [0.9, 0.4, 0.025] : [0.05, 0.04, 0.035])),
+      part(ball(0, 0, -0.07, 0.115, 0.11, 0.155), rear),
+      part(ball(0, 0.015, 0.09, 0.095, 0.095, 0.085), front),
+      coat(1300, 0.017, 0.0042, 0.7, rear, 0, 0, -0.07, 0.115, 0.11, 0.155),
+      coat(900, 0.017, 0.0042, 0.4, front, 0, 0.015, 0.09, 0.095, 0.095, 0.085),
       part(ball(0, 0, 0.185, 0.055, 0.055, 0.05), BLACK),
       ...[-1, 1].map((s) => part(new THREE.CylinderGeometry(0.004, 0.006, 0.1, 5).translate(0, 0.05, 0).rotateX(0.9).rotateZ(-s * 0.5).translate(s * 0.02, 0.03, 0.21), BLACK)),
       ...[-1, 1].flatMap((s) => [-0.02, 0.04, 0.1].map((z) => part(new THREE.CylinderGeometry(0.007, 0.004, 0.11, 5).translate(0, -0.055, 0).rotateZ(s * 0.5).translate(s * 0.05, -0.06, z), BLACK))),
@@ -162,11 +203,14 @@ export class Wren {
     const back: Tint = (x, y, z) => { const bar = Math.sin(z * 70) * 0.06; return y > 0.02 ? [0.2 + bar, 0.088 + bar * 0.5, 0.034 + bar * 0.2] : [0.52, 0.36, 0.21]; };
     this.body = solid([
       part(ball(0, 0, 0, 0.17, 0.16, 0.2).rotateX(-0.35), back),
+      coat(720, 0.03, 0.012, 1.7, back, 0, 0, 0, 0.168, 0.158, 0.198).rotateX(-0.35),
       part(new THREE.BoxGeometry(0.085, 0.24, 0.02, 1, 6, 1).translate(0, 0.14, 0).rotateX(-0.45).translate(0, 0.07, -0.17), (x, y) => { const bar = Math.sin(y * 90) * 0.08; return [0.19 + bar, 0.085 + bar * 0.5, 0.032 + bar * 0.2]; }),
       ...[-1, 1].map((s) => part(new THREE.CylinderGeometry(0.008, 0.008, 0.14, 5).translate(s * 0.05, -0.2, 0.02), () => [0.4, 0.2, 0.1])),
     ], mat);
+    const crown: Tint = (x, y, z) => (Math.abs(y - 0.04) < 0.018 && z > -0.02 ? [0.8, 0.66, 0.44] : y > 0 ? [0.19, 0.085, 0.032] : [0.56, 0.4, 0.25]);
     this.head = solid([
-      part(ball(0, 0, 0, 0.115, 0.11, 0.12), (x, y, z) => (Math.abs(y - 0.04) < 0.018 && z > -0.02 ? [0.8, 0.66, 0.44] : y > 0 ? [0.19, 0.085, 0.032] : [0.56, 0.4, 0.25])),
+      part(ball(0, 0, 0, 0.115, 0.11, 0.12), crown),
+      coat(460, 0.017, 0.007, 1.5, crown, 0, 0, -0.008, 0.113, 0.108, 0.114),
       part(new THREE.ConeGeometry(0.02, 0.12, 6).rotateX(Math.PI / 2 - 0.1).translate(0, 0, 0.16), () => [0.07, 0.05, 0.03]),
       ...[-1, 1].map((s) => part(ball(s * 0.092, 0.015, 0.055, 0.019, 0.019, 0.019), BLACK)),
     ], mat);

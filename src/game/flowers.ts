@@ -53,7 +53,7 @@ export class Flowers {
     const sway = `
       float bend = sin( uTime * 1.6 + instanceMatrix[3][0] * 2.1 + instanceMatrix[3][1] * 1.3 ) * 0.16;
       transformed.x += bend * transformed.y;`;
-    const petal = new THREE.MeshStandardMaterial({ map: speckle(kit, 61), roughness: 0.6, side: THREE.DoubleSide });
+    const petal = new THREE.MeshStandardMaterial({ color: 0xdcd8d8, map: speckle(kit, 61), roughness: 0.6, side: THREE.DoubleSide });
     petal.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = u.uTime;
       shader.uniforms.uGlow = this.glow;
@@ -78,7 +78,7 @@ export class Flowers {
     const geometry = petals();
     geometry.setAttribute('aOpen', this.opens);
     this.heads = new THREE.InstancedMesh(geometry, petal, MOST);
-    this.middles = new THREE.InstancedMesh(new THREE.SphereGeometry(0.021, 8, 6).scale(1, 0.7, 1).translate(0, 0.277, 0), middle, MOST);
+    this.middles = new THREE.InstancedMesh(new THREE.SphereGeometry(0.021, 7, 4).scale(1, 0.7, 1).translate(0, 0.277, 0), middle, MOST);
     this.stems = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.005, 0.008, 0.27, 4, 3, true).translate(0, 0.135, 0), stem, MOST);
     for (const mesh of [this.heads, this.middles, this.stems]) {
       mesh.frustumCulled = false;

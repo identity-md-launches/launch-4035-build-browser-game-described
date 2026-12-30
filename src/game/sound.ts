@@ -1,12 +1,15 @@
 // Every sound is made here from oscillators and noise: the air, birds in the
-// morning, rain on stone, crickets at dusk, a slow quiet music, and a small
-// note for each thing the moss does. All of it goes to the kit's output.
+// morning, rain on stone with far-off thunder, swallows in the gold light,
+// crickets and an owl at dusk, a slow quiet music that changes with the hour,
+// and a small note for each thing the moss does. All of it goes to the kit's output.
 import type { Kit } from '../platform/kit/types';
 import { clamp, lerp } from './util';
 
 export type Note = 'drip' | 'dew' | 'reach' | 'bud' | 'open' | 'shelter' | 'meet' | 'find' | 'none' | 'evening' | 'start' | 'raise' | 'gather' | 'spore' | 'land' | 'line' | 'guest' | 'aim' | 'wren' | 'toad';
 
-export interface Air { t: number; rain: number; dusk: number; growing: number; speed: number; share: number; hum: number; humPan: number }
+export interface Air { t: number; rain: number; dusk: number; growing: number; speed: number; share: number; hum: number; humPan: number;
+  /** How close running water is, 0 to 1, and to which side. */
+  water: number; waterPan: number }
 
 export interface Sound {
   update(dt: number, air: Air): void;
@@ -17,12 +20,23 @@ export interface Sound {
 const ROOT = 174.61; // F
 const pitch = (n: number): number => ROOT * Math.pow(2, n / 12);
 const SCALE = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];
-const CHORDS: number[][] = [[-12, -5, 4, 9], [-10, -3, 2, 7], [-15, -3, 0, 7], [-7, 0, 5, 9]];
+/** Four voices to a chord, four chords to a round: one round for fair weather, one for rain, one for the evening. */
+const FAIR: number[][] = [[-12, -5, 4, 9], [-10, -3, 2, 7], [-15, -3, 0, 7], [-7, 0, 5, 9]];
+const RAINY: number[][] = [[-15, -3, 4, 7], [-19, -7, 0, 9], [-17, -5, 2, 5], [-20, -3, 0, 4]];
+const EVENING: number[][] = [[-12, -5, 2, 7], [-19, -7, 0, 4], [-15, -8, 0, 4], [-17, -5, 0, 5]];
 
 export function createSound(kit: Kit): Sound {
   const { ctx, out } = kit.audio;
+  // Everything meets in one soft limiter, so a busy moment swells and never cracks.
+  const mix = ctx.createDynamicsCompressor();
+  mix.threshold.value = -16;
+  mix.knee.value = 14;
+  mix.ratio.value = 4;
+  mix.attack.value = 0.008;
+  mix.release.value = 0.3;
+  mix.connect(out);
   const dry = ctx.createGain();
-  dry.connect(out);
+  dry.connect(mix);
   const length = Math.floor(ctx.sampleRate * 3);
   const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
   for (let c = 0; c < 2; c += 1) {
@@ -33,7 +47,7 @@ export function createSound(kit: Kit): Sound {
   room.buffer = impulse;
   const wet = ctx.createGain();
   wet.gain.value = 0.3;
-  room.connect(wet).connect(out);
+  room.connect(wet).connect(mix);
 
   const noise = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate);
   const nd = noise.getChannelData(0);
@@ -57,6 +71,11 @@ export function createSound(kit: Kit): Sound {
   const rainHigh = bed('highpass', 3200, 0.4);
   const rainLow = bed('bandpass', 700, 0.5);
   const creep = bed('bandpass', 1500, 1.1);
+  // Water over stone: a narrow band that never sits still.
+  const runnel = bed('bandpass', 1300, 5);
+  const runnelPlace = ctx.createStereoPanner();
+  runnel.gain.disconnect();
+  runnel.gain.connect(runnelPlace).connect(dry);
 
   // The bee: two low reeds a hair apart, heard only while it is on the wing.
   const humGain = ctx.createGain();
@@ -77,7 +96,7 @@ export function createSound(kit: Kit): Sound {
   pad.gain.value = 0;
   padFilter.connect(pad).connect(dry);
   pad.connect(room);
-  const voices = CHORDS[0].map((n, i) => [-4, 5].map((cents) => {
+  const voices = FAIR[0].map((n, i) => [-4, 5].map((cents) => {
     const osc = ctx.createOscillator();
     osc.type = i === 0 ? 'sine' : 'triangle';
     osc.frequency.value = pitch(n);
@@ -116,6 +135,54 @@ export function createSound(kit: Kit): Sound {
   let cricketAt = 0;
   let patterAt = 0;
   let step = 4;
+  let thunderAt = 0;
+  let owlAt = 0;
+  // The tune: a short phrase, said two or three times with small changes, then a rest and a new one.
+  let phrase: Array<{ step: number; long: number }> = [];
+  let said = 0;
+  let inPhrase = 0;
+  const compose = (): void => {
+    phrase = [];
+    const count = 4 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < count; i += 1) {
+      step = clamp(step + Math.floor(Math.random() * 5) - 2, 1, SCALE.length - 2);
+      phrase.push({ step, long: [0.75, 0.75, 1.5, 1.5, 2.25][Math.floor(Math.random() * 5)] });
+    }
+    said = 2 + Math.floor(Math.random() * 2);
+  };
+
+  /** Thunder over the hills: noise let fall slowly through a low filter. */
+  const thunder = (start: number): void => {
+    const source = ctx.createBufferSource();
+    source.buffer = noise;
+    source.loop = true;
+    source.playbackRate.value = 0.5;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(190, start);
+    filter.frequency.exponentialRampToValueAtTime(55, start + 4);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, start);
+    let at = start;
+    for (let i = 0; i < 4; i += 1) {
+      at += 0.25 + Math.random() * 0.55;
+      gain.gain.linearRampToValueAtTime(0.34 * (1 - i * 0.2) * (0.6 + Math.random() * 0.4), at);
+      at += 0.25 + Math.random() * 0.3;
+      gain.gain.linearRampToValueAtTime(0.09, at);
+    }
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + 2.4);
+    const place = ctx.createStereoPanner();
+    place.pan.value = Math.random() * 1.4 - 0.7;
+    source.connect(filter).connect(gain).connect(place).connect(dry);
+    place.connect(room);
+    source.start(start, Math.random());
+    source.stop(at + 2.6);
+  };
+
+  const owl = (start: number): void => {
+    const pan = Math.random() * 1.4 - 0.7;
+    [[0, 0.42], [0.95, 0.16], [1.2, 0.16], [1.45, 0.7]].forEach(([at, long]) => tone('sine', 392, 372, start + at, long, 0.034, 1, pan, 0.05));
+  };
 
   const bird = (start: number): void => {
     const pan = Math.random() * 1.6 - 0.8;
@@ -143,6 +210,9 @@ export function createSound(kit: Kit): Sound {
       rainLow.gain.gain.setTargetAtTime(s.rain * 0.11, now, 0.6);
       creep.gain.gain.setTargetAtTime(s.speed * 0.014 + s.growing * 0.04, now, 0.12);
       creep.filter.frequency.setTargetAtTime(1100 + s.growing * 900 + Math.sin(clock * 9) * 200, now, 0.1);
+      runnel.gain.gain.setTargetAtTime(s.water * 0.17, now, 0.4);
+      runnel.filter.frequency.setTargetAtTime(900 + Math.random() * 1500, now, 0.05);
+      runnelPlace.pan.setTargetAtTime(clamp(s.waterPan, -1, 1), now, 0.3);
       humGain.gain.setTargetAtTime(s.hum * 0.03, now, 0.25);
       humPlace.pan.setTargetAtTime(clamp(s.humPan, -1, 1), now, 0.2);
       reeds.forEach((osc, i) => osc.frequency.setTargetAtTime(148 + i * 3.5 + Math.sin(clock * 2.7) * 9, now, 0.1));
@@ -151,17 +221,30 @@ export function createSound(kit: Kit): Sound {
 
       if (now >= chordAt) {
         chordAt = now + 11;
-        chord = (chord + 1) % CHORDS.length;
-        voices.forEach((pair, v) => pair.forEach((osc) => osc.frequency.setTargetAtTime(pitch(CHORDS[chord][v]), now, 1.8)));
+        chord = (chord + 1) % FAIR.length;
+        const round = s.dusk > 0.35 ? EVENING : s.rain > 0.35 ? RAINY : FAIR;
+        voices.forEach((pair, v) => pair.forEach((osc) => osc.frequency.setTargetAtTime(pitch(round[chord][v]), now, 1.8)));
       }
-      // A line that wanders up and down the scale, with long rests.
-      if (pluckAt < now - 1) pluckAt = now + 0.4;
+      if (pluckAt < now - 1) { pluckAt = now + 1.2; inPhrase = 0; said = 0; }
       while (pluckAt < now + 0.12) {
-        if (Math.random() < 0.42) {
-          step = clamp(step + Math.floor(Math.random() * 5) - 2, 0, SCALE.length - 1);
-          pluck(SCALE[step] + (s.dusk > 0.5 ? 0 : 12), pluckAt, lerp(0.028, 0.045, s.share * 3), Math.random() * 0.8 - 0.4);
-        }
-        pluckAt += [0.75, 0.75, 1.5, 2.25][Math.floor(Math.random() * 4)];
+        if (said <= 0) compose();
+        const n = phrase[inPhrase];
+        const at = Math.random() < 0.16 ? clamp(n.step + (Math.random() < 0.5 ? 1 : -1), 0, SCALE.length - 1) : n.step;
+        const soft = lerp(0.03, 0.048, clamp(s.share * 2, 0, 1)) * (inPhrase === 0 ? 1.15 : 1);
+        if (Math.random() < 0.88) pluck(SCALE[at] + (s.dusk > 0.5 ? 0 : 12), pluckAt, soft, Math.sin(clock * 0.7) * 0.35);
+        // More of the wall green, and the tune finds a lower second voice.
+        if (inPhrase === 0 && s.share > 0.3) pluck(SCALE[at] - 12, pluckAt + 0.02, soft * 0.7, -0.2);
+        pluckAt += n.long;
+        inPhrase += 1;
+        if (inPhrase >= phrase.length) { inPhrase = 0; said -= 1; pluckAt += said > 0 ? 1.5 + Math.random() * 1.5 : 5 + Math.random() * 5; }
+      }
+      if (s.rain > 0.75 && now > thunderAt) { if (thunderAt > 0) thunder(now + 0.05); thunderAt = now + 11 + Math.random() * 9; }
+      if (s.rain < 0.1) thunderAt = 0;
+      if (s.dusk > 0.55 && now > owlAt) { owl(now + 0.6); owlAt = now + 10 + Math.random() * 9; }
+      // Swallows, high and quick, while the light is gold.
+      if (s.t > 0.76 && s.t < 0.92 && s.rain < 0.3 && Math.random() < dt * 0.5) {
+        const pan = Math.random() * 1.6 - 0.8;
+        for (let i = 0; i < 5; i += 1) tone('sine', 5200 - i * 260, 4300 + (i % 2) * 900, now + 0.02 + i * 0.07, 0.055, 0.012, 0.6, pan, 0.008);
       }
       if (birdAt < now - 6) birdAt = now + 0.5;
       if (now > birdAt) {

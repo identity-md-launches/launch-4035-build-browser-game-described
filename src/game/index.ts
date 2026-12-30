@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import type { Game, GameDefinition, InputState, Kit, RunSnapshot } from '../platform/kit/types';
 import { Flowers } from './flowers';
@@ -24,7 +25,7 @@ import { clockAt, Hours, MOMENTS } from './hours';
 import { buildFinds, Butterflies, Fireflies } from './life';
 import { buildTufts, MossField, mossUniforms, Ripples, wallMaterial } from './moss';
 import { clearOverlay, drawOverlay, type Sign } from './overlay';
-import { Sky, surroundings } from './sky';
+import { Sky, Surroundings } from './sky';
 import { Snail, SNAIL_START } from './snail';
 import { createSound } from './sound';
 import { POUCH, Spores } from './spores';
@@ -55,7 +56,6 @@ function setup(kit: Kit): Game {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.1, 700);
   kit.renderer.toneMappingExposure = 1.08;
-  scene.environment = surroundings(kit);
 
   const wall = new Wall(19);
   const field = new MossField();
@@ -67,6 +67,7 @@ function setup(kit: Kit): Game {
   const garden = buildGarden(kit, shared);
   scene.add(garden.group);
   const sky = new Sky(kit, scene);
+  const around = new Surroundings(kit, scene, sky);
   const sparks = new Sparks(kit, kit.quality === 'low' ? 160 : 420);
   const drips = new Drips(kit, wall, sparks);
   const dew = new Dew(kit);
@@ -617,11 +618,15 @@ function setup(kit: Kit): Game {
     for (const s of showers) arch = Math.max(arch, smooth(s.to - 0.02, s.to, t) * smooth(s.to + 0.085, s.to + 0.03, t) * s.hard);
     bow = lerp(bow, Math.min(1, arch * 1.5), ease(0.8, dt));
     sky.update(dt, t, cloud, bow, focus);
+    around.update(dt, cloud);
+    grade.uRain.value = cloud;
+    grade.uDusk.value = sky.dusk;
+    grade.uTime.value = clock % 61;
     garden.update(sky.dusk, shared.uWet.value);
     ripples.update(dt, kit.reducedMotion);
     flowers.light(sky.dusk);
     hollows.update(dt, { clock, t, rain, calm: kit.reducedMotion, x, v }, happenings);
-    hours.update(dt, clock, t, rain, shared.uWet.value, heart.at, kit.reducedMotion);
+    hours.update(dt, clock, t, rain, shared.uWet.value, heart.at, kit.reducedMotion, { direction: sky.direction, sun: sky.sun.color, haze: sky.fog.color, clear: 1 - cloud });
     heart.update(dt, { x, v, vx, vv, water, tending, rain, calm: kit.reducedMotion }, sky.dusk);
     drips.update(dt, rain, (i) => {
       const d = drips.list[i];
@@ -633,7 +638,11 @@ function setup(kit: Kit): Game {
     sparks.update(dt);
     butterflies.update(dt, clock, (1 - cloud) * (1 - sky.dusk) * smooth(0.04, 0.12, t), heart.at);
     fireflies.update(clock, sky.dusk);
-    sound.update(dt, { t, rain, dusk: sky.dusk, growing: tending, speed: clamp(Math.hypot(vx, vv) / MOSS_SPEED, 0, 1), share: field.share, hum: hollows.bee.hum * clamp(1.2 - hollows.bee.group.position.distanceTo(heart.at) / 9, 0, 1), humPan: panOf(hollows.bee.group.position.x) });
+    let stream = 0;
+    let streamAt = x;
+    for (const d of drips.list) { const near = clamp(1.15 - Math.hypot(d.place.x - x, d.place.v - v) / 5, 0, 1) * (d.reached ? 1 : 0.45); if (near > stream) { stream = near; streamAt = d.place.x; } }
+    if (hollows.toad.settled) { const pool = hollows.list[2].place; const near = clamp(1.1 - Math.hypot(pool.x - x, pool.v - v) / 5, 0, 1); if (near > stream) { stream = near; streamAt = pool.x; } }
+    sound.update(dt, { t, rain, water: stream, waterPan: panOf(streamAt), dusk: sky.dusk, growing: tending, speed: clamp(Math.hypot(vx, vv) / MOSS_SPEED, 0, 1), share: field.share, hum: hollows.bee.hum * clamp(1.2 - hollows.bee.group.position.distanceTo(heart.at) / 9, 0, 1), humPan: panOf(hollows.bee.group.position.x) });
   };
 
   const finish = (): void => {
@@ -664,6 +673,24 @@ function setup(kit: Kit): Game {
   };
 
   // ---- drawing --------------------------------------------------------------
+  // The last touch on the picture: a little shade at the corners, cooler in rain and at dusk, and grain fine enough only to keep the sky from banding.
+  const grade = { tDiffuse: { value: null }, uRain: { value: 0 }, uDusk: { value: 0 }, uTime: { value: 0 } };
+  const gradeMat = new THREE.ShaderMaterial({
+    uniforms: grade,
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 ); }',
+    fragmentShader: `uniform sampler2D tDiffuse; uniform float uRain; uniform float uDusk; uniform float uTime; varying vec2 vUv;
+      void main() {
+        vec3 c = texture2D( tDiffuse, vUv ).rgb;
+        float grey = dot( c, vec3( 0.299, 0.587, 0.114 ) );
+        c = mix( vec3( grey ), c, 1.05 - uRain * 0.16 );
+        c *= mix( vec3( 1.015, 1.0, 0.975 ), vec3( 0.965, 0.995, 1.04 ), max( uRain, uDusk * 0.7 ) );
+        c = mix( c, c * c * ( 3.0 - 2.0 * c ), 0.12 );
+        vec2 off = vUv - 0.5;
+        c *= 1.0 - smoothstep( 0.28, 0.95, dot( off, off ) * 2.2 ) * 0.26;
+        c += ( fract( sin( dot( gl_FragCoord.xy + uTime, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ) - 0.5 ) / 160.0;
+        gl_FragColor = vec4( c, 1.0 );
+      }`,
+  });
   const size = new THREE.Vector2();
   let composer: EffectComposer | null = null;
   let composedAt = '';
@@ -674,8 +701,9 @@ function setup(kit: Kit): Game {
       const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4 });
       composer = new EffectComposer(renderer, target);
       composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.22, 0.6, 1.0));
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.26, 0.65, 1.05));
       composer.addPass(new OutputPass());
+      composer.addPass(new ShaderPass(gradeMat));
     }
     const key = `${size.x}x${size.y}`;
     if (key !== composedAt) {
@@ -752,8 +780,9 @@ function setup(kit: Kit): Game {
       if (time >= DAY) finish();
     },
     idle(dt) {
-      // On the end screen the dusk goes on. Behind the title, one long afternoon.
+      // On the end screen the dusk goes on. Behind the title, one long golden evening.
       if (!over && !showing) { running = false; clearOverlay(kit.hud.canvas); showcase(); }
+      if (over) clearOverlay(kit.hud.canvas);
       rain = 0;
       cloud = lerp(cloud, 0.03, ease(0.5, dt));
       vx = 0; vv = 0; tending = 0;
@@ -767,7 +796,7 @@ function setup(kit: Kit): Game {
       spores.update(dt, x, v, false, kit.reducedMotion, landed);
       snail.update(dt, x, v, kit.reducedMotion);
       aimCamera(dt, false);
-      world(dt, over ? 1 : 0.68);
+      world(dt, over ? 1 : 0.775);
     },
     snapshot,
     render,
@@ -777,8 +806,8 @@ function setup(kit: Kit): Game {
 
 export const gameDefinition: GameDefinition = {
   title: 'Moss',
-  tagline: 'A patch of moss, an old stone wall, one day',
-  briefing: 'Creep over the stone to drink at the drips. Raise spores and send them to bare stone, set buds for the rain, and line the hollows for guests. The day ends at dusk, and nothing here can go wrong.',
+  tagline: 'One slow day on an old stone wall',
+  briefing: 'You are a patch of moss, and you have one day. Creep to the drips and drink, set buds that bloom in the rain, send spores to bare stone, and shelter a snail from the weather. The day ends at dusk, and nothing here can go wrong.',
   theme: { accent: '#c3dc6e', ink: '#f4f1e2', surface: '#141c12' },
   actions: { primary: 'Bloom', secondary: 'Spores', use: 'Tend' },
   setup,

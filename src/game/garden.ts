@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Kit } from '../platform/kit/types';
 import { LEAF_NORMAL, type MossUniforms } from './moss';
-import { barkSurface, fernFrond, groundSurface, leafSpray, speckle, stoneSurface } from './textures';
+import { barkSurface, fernFrond, glow, groundSurface, leafSpray, speckle, stoneSurface } from './textures';
 import { lerp, makeRng, Noise, smooth } from './util';
 import { SPAN } from './wall';
 
@@ -126,18 +126,28 @@ export function buildGarden(kit: Kit, u: MossUniforms): Garden {
 
   // The ground, finest near the wall.
   const soil = groundSurface(kit, 41);
-  soil.map.repeat.set(70, 70);
-  soil.normal.repeat.set(70, 70);
+  soil.map.repeat.set(180, 180);
+  soil.normal.repeat.set(180, 180);
   const plane = new THREE.PlaneGeometry(2, 2, 110, 110).rotateX(-Math.PI / 2);
   const gp = plane.attributes.position;
+  const tone = new Float32Array(gp.count * 3);
   for (let i = 0; i < gp.count; i += 1) {
     const x = Math.sign(gp.getX(i)) * Math.pow(Math.abs(gp.getX(i)), 2) * 210;
     const z = Math.sign(gp.getZ(i)) * Math.pow(Math.abs(gp.getZ(i)), 2) * 210;
     gp.setXYZ(i, x, groundAt(x, z), z);
     plane.attributes.uv.setXY(i, x / 420, z / 420);
+    // Drifts of richer and drier turf, bare earth in the lane, and shade where the ground meets the wall.
+    const drift = land.at(x * 0.031 + 0.3, z * 0.031);
+    const off = z > 0 ? z - 0.8 * Math.sin(x * 0.11) - 0.2 : -z - 3;
+    const shade = Math.abs(x) > SPAN + 2 ? 1 : lerp(0.34, 1, smooth(-0.2, 1.9, off));
+    const lane = smooth(1.8, 0.6, Math.abs(z - 7.2 - Math.sin(x * 0.2) * 0.5));
+    tone[i * 3] = lerp(lerp(1.0, 1.4, drift), 1.5, lane) * shade;
+    tone[i * 3 + 1] = lerp(lerp(1.05, 1.32, drift), 1.12, lane) * shade;
+    tone[i * 3 + 2] = lerp(lerp(1.0, 0.98, drift), 1.05, lane) * shade;
   }
+  plane.setAttribute('color', new THREE.BufferAttribute(tone, 3));
   plane.computeVertexNormals();
-  const ground = new THREE.Mesh(plane, new THREE.MeshStandardMaterial({ map: soil.map, normalMap: soil.normal, roughness: 0.96 }));
+  const ground = new THREE.Mesh(plane, new THREE.MeshStandardMaterial({ map: soil.map, normalMap: soil.normal, vertexColors: true, roughness: 0.96 }));
   ground.receiveShadow = true;
   group.add(ground);
 
@@ -175,7 +185,16 @@ export function buildGarden(kit: Kit, u: MossUniforms): Garden {
     const k = 1.3 + rand() * 1.4;
     back.push(put(x, groundAt(x, z) - 0.04, z, rand() * 6.3, k, k * (0.9 + rand() * 0.9), k));
   }
-  group.add(sow(instanced(clump, grassMat, near, false)), sow(instanced(clump, grassMat, back, false)));
+  // In lengths along the wall, so that what is out of view costs nothing.
+  const lengths = (list: THREE.Matrix4[], count: number, half: number): void => {
+    for (let k = 0; k < count; k += 1) {
+      const from = -half + (k * half * 2) / count;
+      const piece = list.filter((one) => one.elements[12] >= from && one.elements[12] < from + (half * 2) / count);
+      if (piece.length > 0) group.add(sow(instanced(clump, grassMat, piece, false)));
+    }
+  };
+  lengths(near, 7, 34);
+  lengths(back, 5, 46);
 
   // Meadow flowers behind the wall.
   const daisy = mergeGeometries([0, 1, 2, 3, 4].map((k) => new THREE.CircleGeometry(0.07, 6).scale(0.6, 1, 1).translate(0, 0.07, 0).rotateX(-1.2).rotateY(k * 1.2566).translate(0, 0.95, 0)));
@@ -237,7 +256,8 @@ export function buildGarden(kit: Kit, u: MossUniforms): Garden {
     const r = 1 + Math.sin(a * 3 + 1) * 0.16 + Math.sin(a * 5) * 0.08;
     pp.setXYZ(i, pp.getX(i) * r * 2.6, 0, pp.getZ(i) * r * 1.1);
   }
-  const puddleMat = new THREE.MeshStandardMaterial({ color: 0x2a3136, map: speckle(kit, 45), normalMap: soil.normal, normalScale: new THREE.Vector2(0.05, 0.05), roughness: 0.05, metalness: 0.55, envMapIntensity: 2.4 });
+  const puddleMat = new THREE.MeshStandardMaterial({ color: 0x2a3136, map: speckle(kit, 45), normalMap: soil.normal, normalScale: new THREE.Vector2(0.05, 0.05), roughness: 0.05, metalness: 0.85 });
+  puddleMat.color.set(0xa9b6bb);
   for (const [x, z, k] of [[-7, 7.3, 1], [6.5, 6.6, 0.7], [17, 7.8, 1.2]]) {
     const puddle = new THREE.Mesh(pool, puddleMat);
     puddle.position.set(x, 0.065, z);
@@ -277,19 +297,22 @@ export function buildGarden(kit: Kit, u: MossUniforms): Garden {
   group.add(old, young, third);
 
   // Hedges and copses, farther and farther off.
-  const bush = new THREE.IcosahedronGeometry(1, kit.quality === 'high' ? 2 : 1);
-  const bp = bush.attributes.position;
-  for (let i = 0; i < bp.count; i += 1) {
-    const k = 0.78 + land.at(bp.getX(i) * 0.7 + 0.3 * bp.getZ(i), bp.getY(i) * 0.7 + 0.2) * 0.42;
-    bp.setXYZ(i, bp.getX(i) * k, bp.getY(i) * k, bp.getZ(i) * k);
-  }
-  bush.computeVertexNormals();
-  // Mostly sky-facing light, so a hedge reads as leaf and not as rock.
-  const bn = bush.attributes.normal;
-  for (let i = 0; i < bn.count; i += 1) {
-    const len = Math.hypot(bn.getX(i), bn.getY(i) + 0.7, bn.getZ(i)) || 1;
-    bn.setXYZ(i, bn.getX(i) / len, (bn.getY(i) + 0.7) / len, bn.getZ(i) / len);
-  }
+  const bushOf = (detail: number): THREE.BufferGeometry => {
+    const g = new THREE.IcosahedronGeometry(1, detail);
+    const bp = g.attributes.position;
+    for (let i = 0; i < bp.count; i += 1) {
+      const k = 0.78 + land.at(bp.getX(i) * 0.7 + 0.3 * bp.getZ(i), bp.getY(i) * 0.7 + 0.2) * 0.42;
+      bp.setXYZ(i, bp.getX(i) * k, bp.getY(i) * k, bp.getZ(i) * k);
+    }
+    g.computeVertexNormals();
+    // Mostly sky-facing light, so a hedge reads as leaf and not as rock.
+    const bn = g.attributes.normal;
+    for (let i = 0; i < bn.count; i += 1) {
+      const len = Math.hypot(bn.getX(i), bn.getY(i) + 0.7, bn.getZ(i)) || 1;
+      bn.setXYZ(i, bn.getX(i) / len, (bn.getY(i) + 0.7) / len, bn.getZ(i) / len);
+    }
+    return g;
+  };
   const crown = groundSurface(kit, 47);
   crown.map.repeat.set(5, 4);
   crown.normal.repeat.set(5, 4);
@@ -315,7 +338,18 @@ export function buildGarden(kit: Kit, u: MossUniforms): Garden {
   hedge(-60, 30, 60, 34, 34, 3.4);
   hedge(-52, 26, -50, -40, 18, 3);
   hedge(54, 26, 52, -40, 18, 3);
-  group.add(instanced(bush, bushMat, bushes, false));
+  // Every fourth is a big crown; the small ones between them can be plainer.
+  group.add(instanced(bushOf(kit.quality === 'low' ? 1 : 2), bushMat, bushes.filter((one, i) => i % 4 === 0), false), instanced(bushOf(1), bushMat, bushes.filter((one, i) => i % 4 > 0), false));
+
+  // Soft shade under what is too far off for the sun's own shadows.
+  const shadeMat = new THREE.MeshBasicMaterial({ map: glow(kit), color: 0x0b1206, transparent: true, opacity: 0.62, depthWrite: false });
+  const under: THREE.Matrix4[] = [];
+  bushes.forEach((one, i) => { if (i % 4 === 0) { const x = one.elements[12]; const z = one.elements[14]; const w = 3.2 * Math.hypot(one.elements[0], one.elements[1], one.elements[2]); under.push(put(x, groundAt(x, z) + 0.12, z + 0.6, 0, w, 1, w)); } });
+  for (const [x, z, w] of [[21, -61, 15], [-23, 7.5, 6], [25, -8, 5], [-9, -21, 6]]) under.push(put(x, groundAt(x, z) + 0.05, z, 0, w, 1, w));
+  for (const [x, z, k] of spots) under.push(put(x, groundAt(x, z) + 0.035, z, 0, k * 2.6, 1, k * 2.2));
+  const shades = instanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), shadeMat, under, false);
+  shades.renderOrder = 1;
+  group.add(shades);
 
   // Far hills.
   for (const [dist, high, tone, seed] of [[150, 26, 0x7d9468, 1], [205, 44, 0x8296a0, 2]]) {

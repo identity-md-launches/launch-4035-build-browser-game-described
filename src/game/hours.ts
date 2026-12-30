@@ -1,10 +1,10 @@
 // What is about at each hour: mist in the lane at dawn and after rain, a lizard
-// on the warm stone at noon, seed fluff on the afternoon wind, and swallows
-// hunting low before the evening.
+// on the warm stone at noon, seed fluff on the afternoon wind, swallows hunting
+// low before the evening, and shafts of light whenever the sun is low.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Kit } from '../platform/kit/types';
-import { glow, speckle } from './textures';
+import { glow, shaft, speckle } from './textures';
 import { clamp, ease, lerp, makeRng, smooth } from './util';
 import { heightAt, type Wall } from './wall';
 
@@ -28,6 +28,13 @@ export class Hours {
   readonly group = new THREE.Group();
   private readonly mist: THREE.Sprite[] = [];
   private readonly mistMat: THREE.SpriteMaterial;
+  /** The mist between the eye and the wall, much thinner. */
+  private readonly nearMat: THREE.SpriteMaterial;
+  private readonly beams: THREE.Mesh[] = [];
+  private readonly beamMat: THREE.MeshBasicMaterial;
+  private readonly across = new THREE.Vector3();
+  private readonly toward = new THREE.Vector3();
+  private readonly basis = new THREE.Matrix4();
   private readonly fluff: THREE.Points;
   private readonly fluffAt: THREE.BufferAttribute;
   private readonly fluffMat: THREE.PointsMaterial;
@@ -47,13 +54,26 @@ export class Hours {
     const rand = makeRng(616);
     const soft = glow(kit);
     this.mistMat = new THREE.SpriteMaterial({ map: soft, color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, fog: false });
-    for (let i = 0; i < 16; i += 1) {
-      const puff = new THREE.Sprite(this.mistMat);
-      const back = i % 2 === 0;
-      puff.position.set((i / 16) * 60 - 30 + rand() * 4, 0.5 + rand() * 0.6, back ? -7 - rand() * 14 : 5 + rand() * 5);
-      puff.scale.set(15 + rand() * 9, 2 + rand() * 1.4, 1);
+    this.nearMat = this.mistMat.clone();
+    for (let i = 0; i < 18; i += 1) {
+      const back = i % 3 < 2;
+      const puff = new THREE.Sprite(back ? this.mistMat : this.nearMat);
+      puff.position.set((i / 18) * 60 - 30 + rand() * 4, back ? 0.7 + rand() * 0.8 : 0.35, back ? -7 - rand() * 14 : 1.8 + rand() * 1.4);
+      puff.scale.set(15 + rand() * 9, back ? 2.6 + rand() * 1.8 : 1.5 + rand() * 0.6, 1);
       this.mist.push(puff);
       this.group.add(puff);
+    }
+
+    // Shafts of light, laid along the sun's own direction and turned to face the lane.
+    this.beamMat = new THREE.MeshBasicMaterial({ map: shaft(kit), color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, fog: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
+    const plank = new THREE.PlaneGeometry(1, 1);
+    for (let i = 0; i < 12; i += 1) {
+      const beam = new THREE.Mesh(plank, this.beamMat);
+      beam.position.set((i - 5.5) * 4.6 + rand() * 2.4, 4.4 + rand() * 2, 0.9 + rand() * 2.2);
+      beam.scale.set(1.1 + rand() * 2, 19, 1);
+      beam.visible = false;
+      this.beams.push(beam);
+      this.group.add(beam);
     }
 
     const count = kit.quality === 'low' ? 60 : 150;
@@ -130,15 +150,34 @@ export class Hours {
   reset(): void { this.there = 0; this.hideFor = 0; this.run = 0; this.spot = 1; this.fluffK = 0; this.birdK = 0; }
 
   /** near is where the heart is; dawn mist, noon lizard, afternoon fluff and evening swallows all follow t. */
-  update(dt: number, clock: number, t: number, rain: number, wet: number, near: THREE.Vector3, calm: boolean): void {
+  update(dt: number, clock: number, t: number, rain: number, wet: number, near: THREE.Vector3, calm: boolean, sky: { direction: THREE.Vector3; sun: THREE.Color; haze: THREE.Color; clear: number }): void {
     const early = smooth(0.17, 0.02, t);
     const late = smooth(0.9, 1, t) * 0.55;
     this.mistMat.opacity = lerp(this.mistMat.opacity, Math.max(early * 0.34, late * 0.4, wet * (1 - rain) * 0.2), ease(0.6, dt));
-    const warm = smooth(0.1, 0, t) + smooth(0.86, 0.95, t) * 0.8;
-    this.mistMat.color.setRGB(1, lerp(1, 0.86, warm), lerp(1, 0.8, warm));
+    this.mistMat.color.copy(sky.haze).multiplyScalar(1.15);
+    this.nearMat.color.copy(this.mistMat.color);
+    this.nearMat.opacity = this.mistMat.opacity * 0.42;
+    // Low sun and clear air: the light shows in the damp.
+    const low = Math.max(smooth(0.26, 0.05, t), smooth(0.72, 0.82, t) * smooth(0.985, 0.92, t));
+    // Not while it is right on the horizon, when they would lie flat along the wall and only blur it.
+    const slant = smooth(0.12, 0.42, sky.direction.y);
+    this.beamMat.opacity = lerp(this.beamMat.opacity, low * slant * sky.clear * 0.13, ease(0.8, dt));
+    this.beamMat.color.copy(sky.sun);
+    const lit = this.beamMat.opacity > 0.004;
+    this.across.crossVectors(sky.direction, this.toward.set(0, 0.12, 1)).normalize();
+    this.toward.crossVectors(this.across, sky.direction).normalize();
+    this.basis.makeBasis(this.across, sky.direction, this.toward);
+    this.beams.forEach((beam, i) => {
+      beam.visible = lit;
+      if (!lit) return;
+      beam.quaternion.setFromRotationMatrix(this.basis);
+      beam.scale.x = (1.1 + ((i * 7) % 5) * 0.42) * (1 + (calm ? 0 : Math.sin(clock * 0.23 + i * 2.1) * 0.22));
+    });
     this.mist.forEach((puff, i) => { puff.position.x += dt * (0.12 + (i % 3) * 0.06); if (puff.position.x > 32) puff.position.x = -32; puff.visible = this.mistMat.opacity > 0.01; });
 
-    this.fluffK = lerp(this.fluffK, smooth(0.45, 0.55, t) * smooth(0.8, 0.72, t) * (1 - rain), ease(0.7, dt));
+
+    // A few motes hang in the air on any dry hour; in the afternoon there is seed fluff everywhere.
+    this.fluffK = lerp(this.fluffK, Math.max(smooth(0.45, 0.55, t) * smooth(0.8, 0.72, t), 0.32 * smooth(1, 0.92, t)) * (1 - rain), ease(0.7, dt));
     this.fluff.visible = this.fluffK > 0.02;
     this.fluffMat.opacity = this.fluffK * 0.9;
     if (this.fluff.visible) {

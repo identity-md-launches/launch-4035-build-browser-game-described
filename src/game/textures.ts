@@ -76,7 +76,7 @@ export function groundSurface(kit: Kit, seed: number): Surface {
   const b = new Noise(size, 64, 2, seed + 1);
   const map = paint(kit, size, (x, y, out) => {
     const i = y * size + x;
-    const turf = clamp((a.data[i] - 0.16) * 3.2, 0, 1);
+    const turf = clamp((a.data[i] - 0.04) * 3, 0, 1);
     const g = 0.6 + b.data[i] * 0.7;
     out[0] = (116 * (1 - turf) + 104 * turf) * g;
     out[1] = (96 * (1 - turf) + 136 * turf) * g;
@@ -148,6 +148,19 @@ export function glow(kit: Kit): THREE.CanvasTexture {
   return texture;
 }
 
+/** A shaft of light: soft at its sides, strongest in the upper middle, gone at both ends. */
+export function shaft(kit: Kit): THREE.CanvasTexture {
+  const texture = paint(kit, 64, (x, y, out) => {
+    const side = Math.sin((Math.PI * (x + 0.5)) / 64);
+    const along = Math.pow(Math.sin((Math.PI * (y + 0.5)) / 64), 1.3);
+    out[0] = 255; out[1] = 255; out[2] = 255;
+    out[3] = side * side * along * (0.94 + 0.06 * Math.sin(x * 0.35)) * 255;
+  }, true);
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  return texture;
+}
+
 /** A spray of leaves on a clear ground, for tree crowns and ivy. */
 export function leafSpray(kit: Kit, seed: number): THREE.CanvasTexture {
   const size = 256;
@@ -194,9 +207,10 @@ export function fernFrond(kit: Kit): THREE.CanvasTexture {
         const tone = 0.8 + ((i * 7) % 5) * 0.07;
         ctx.fillStyle = `rgb(${Math.floor(92 * tone)}, ${Math.floor(134 * tone)}, ${Math.floor(50 * tone)})`;
         ctx.beginPath();
-        ctx.moveTo(64, y + 7);
-        ctx.quadraticCurveTo(64 + side * reach * 0.6, y + 8, 64 + side * reach, y - 14);
-        ctx.quadraticCurveTo(64 + side * reach * 0.5, y - 12, 64, y - 6);
+        // Each leaflet narrows to its tip and stands clear of the next, so light shows between them.
+        ctx.moveTo(64, y + 5);
+        ctx.quadraticCurveTo(64 + side * reach * 0.55, y + 4, 64 + side * reach, y - 15);
+        ctx.quadraticCurveTo(64 + side * reach * 0.45, y - 11, 64, y - 5);
         ctx.fill();
       }
     }
