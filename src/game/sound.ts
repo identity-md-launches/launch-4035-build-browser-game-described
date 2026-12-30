@@ -4,9 +4,9 @@
 import type { Kit } from '../platform/kit/types';
 import { clamp, lerp } from './util';
 
-export type Note = 'drip' | 'dew' | 'reach' | 'bud' | 'open' | 'shelter' | 'meet' | 'find' | 'none' | 'evening' | 'start';
+export type Note = 'drip' | 'dew' | 'reach' | 'bud' | 'open' | 'shelter' | 'meet' | 'find' | 'none' | 'evening' | 'start' | 'raise' | 'gather' | 'spore' | 'land' | 'line' | 'guest' | 'aim' | 'wren' | 'toad';
 
-export interface Air { t: number; rain: number; dusk: number; growing: number; speed: number; share: number }
+export interface Air { t: number; rain: number; dusk: number; growing: number; speed: number; share: number; hum: number; humPan: number }
 
 export interface Sound {
   update(dt: number, air: Air): void;
@@ -57,6 +57,17 @@ export function createSound(kit: Kit): Sound {
   const rainHigh = bed('highpass', 3200, 0.4);
   const rainLow = bed('bandpass', 700, 0.5);
   const creep = bed('bandpass', 1500, 1.1);
+
+  // The bee: two low reeds a hair apart, heard only while it is on the wing.
+  const humGain = ctx.createGain();
+  humGain.gain.value = 0;
+  const humPlace = ctx.createStereoPanner();
+  const humFilter = ctx.createBiquadFilter();
+  humFilter.type = 'bandpass';
+  humFilter.frequency.value = 420;
+  humFilter.Q.value = 0.8;
+  humFilter.connect(humGain).connect(humPlace).connect(dry);
+  const reeds = [148, 151.5].map((f) => { const osc = ctx.createOscillator(); osc.type = 'sawtooth'; osc.frequency.value = f; osc.connect(humFilter); osc.start(); return osc; });
 
   // The pad: soft triangles through a filter that opens with the green.
   const padFilter = ctx.createBiquadFilter();
@@ -132,6 +143,9 @@ export function createSound(kit: Kit): Sound {
       rainLow.gain.gain.setTargetAtTime(s.rain * 0.11, now, 0.6);
       creep.gain.gain.setTargetAtTime(s.speed * 0.014 + s.growing * 0.04, now, 0.12);
       creep.filter.frequency.setTargetAtTime(1100 + s.growing * 900 + Math.sin(clock * 9) * 200, now, 0.1);
+      humGain.gain.setTargetAtTime(s.hum * 0.03, now, 0.25);
+      humPlace.pan.setTargetAtTime(clamp(s.humPan, -1, 1), now, 0.2);
+      reeds.forEach((osc, i) => osc.frequency.setTargetAtTime(148 + i * 3.5 + Math.sin(clock * 2.7) * 9, now, 0.1));
       padFilter.frequency.setTargetAtTime(420 + s.share * 1500 + day * 160, now, 1.5);
       pad.gain.setTargetAtTime(0.03 + s.share * 0.02, now, 2);
 
@@ -190,6 +204,31 @@ export function createSound(kit: Kit): Sound {
         [7, 4, 9].forEach((n, i) => pluck(n, now + i * 0.16, 0.09));
       } else if (note === 'find') {
         [12, 19, 16, 24].forEach((n, i) => pluck(n, now + i * 0.12, 0.07));
+      } else if (note === 'raise') {
+        [0, 4, 7].forEach((n, i) => tone('triangle', pitch(n) * 0.97, pitch(n), now + i * 0.09, 0.5, 0.06, 0.6, pan, 0.03));
+      } else if (note === 'gather') {
+        [16, 21].forEach((n, i) => pluck(n, now + i * 0.07, 0.07 * gain, pan));
+      } else if (note === 'spore') {
+        tone('sine', 420, 1250, now, 0.42, 0.075, 0.9, pan, 0.03);
+        pluck(14, now + 0.05, 0.06, pan);
+      } else if (note === 'land') {
+        tone('sine', 190, 120, now, 0.22, 0.12 * gain, 0.4, pan, 0.004);
+        [4, 9, 16].forEach((n, i) => pluck(n, now + 0.05 + i * 0.09, 0.055 * gain, pan));
+      } else if (note === 'line') {
+        [-12, -5, 0, 4, 11].forEach((n, i) => pluck(n, now + i * 0.13, 0.09, pan));
+      } else if (note === 'guest') {
+        [0, 4, 9, 7, 12, 16].forEach((n, i) => pluck(n, now + i * 0.15, 0.09, pan));
+      } else if (note === 'aim') {
+        [7, 12, 16, 19, 24].forEach((n, i) => pluck(n, now + 0.15 + i * 0.1, 0.085));
+      } else if (note === 'wren') {
+        // A loud, quick song for so small a bird: runs, then a trill.
+        for (let i = 0; i < 20; i += 1) {
+          const trill = i > 7 && i < 15;
+          const f = trill ? 4300 + (i % 2) * 520 : 3000 + ((i * 7) % 5) * 430;
+          tone('sine', f, f * (trill ? 0.96 : 1.16), now + i * 0.068, 0.06, 0.03 * gain, 0.8, pan, 0.008);
+        }
+      } else if (note === 'toad') {
+        for (let i = 0; i < 9; i += 1) tone('triangle', 330 + (i % 2) * 14, 300, now + i * 0.055, 0.06, 0.05 * gain, 0.5, pan, 0.008);
       } else if (note === 'none') {
         tone('triangle', 200, 170, now, 0.16, 0.06, 0.2);
       } else if (note === 'start') {

@@ -22,7 +22,7 @@ const HOURS: Hour[] = [
 const SKY_V = 'varying vec3 vDir; void main() { vDir = normalize( position ); vec4 p = projectionMatrix * mat4( mat3( viewMatrix ) ) * vec4( position, 1.0 ); gl_Position = p.xyww; }';
 const SKY_F = `
 varying vec3 vDir;
-uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uSun; uniform vec3 uSunDir; uniform float uCloud; uniform float uTime; uniform float uStars; uniform float uBow;
+uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uSun; uniform vec3 uSunDir; uniform float uCloud; uniform float uTime; uniform float uStars; uniform float uBow; uniform float uMoon;
 float hash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 ); }
 float noise( vec2 p ) { vec2 i = floor( p ); vec2 f = fract( p ); f = f * f * ( 3.0 - 2.0 * f );
   return mix( mix( hash( i ), hash( i + vec2( 1.0, 0.0 ) ), f.x ), mix( hash( i + vec2( 0.0, 1.0 ) ), hash( i + vec2( 1.0, 1.0 ) ), f.x ), f.y ); }
@@ -52,6 +52,14 @@ void main() {
     float r = hash( floor( g ) );
     c += vec3( 0.9, 0.95, 1.0 ) * step( 0.985, r ) * smoothstep( 0.34, 0.05, length( fract( g ) - 0.5 ) ) * uStars * ( 1.0 - k );
   }
+  if ( uMoon > 0.001 ) {
+    // A half moon, up over the meadow as the sun goes.
+    vec3 m = normalize( vec3( 0.36, 0.215, -0.9 ) );
+    float near = max( dot( d, m ), 0.0 );
+    float disc = smoothstep( 0.99945, 0.99958, near );
+    float shade = smoothstep( -0.01, 0.013, dot( d - m, normalize( vec3( -0.7, -0.35, 0.0 ) ) ) );
+    c += vec3( 1.0, 0.95, 0.84 ) * ( disc * shade * 1.5 + pow( near, 260.0 ) * 0.16 ) * uMoon * ( 1.0 - k * 0.7 );
+  }
   gl_FragColor = vec4( c, 1.0 );
 }`;
 
@@ -66,7 +74,7 @@ export class Sky {
   light = 1;
   private readonly u = {
     uZenith: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uSun: { value: new THREE.Color() }, uSunDir: { value: new THREE.Vector3(0, 1, 0) },
-    uCloud: { value: 0 }, uTime: { value: 0 }, uStars: { value: 0 }, uBow: { value: 0 },
+    uCloud: { value: 0 }, uTime: { value: 0 }, uStars: { value: 0 }, uBow: { value: 0 }, uMoon: { value: 0 },
   };
   private readonly grey = new THREE.Color(0x8d99a3);
   private readonly slate = new THREE.Color(0x5e6b78);
@@ -103,6 +111,7 @@ export class Sky {
     u.uBow.value = bow;
     this.dusk = smooth(0.84, 1, t);
     u.uStars.value = smooth(0.92, 1, t) * (1 - cloud);
+    u.uMoon.value = smooth(0.87, 0.98, t) * (1 - cloud * 0.8);
     const turn = Math.PI * (0.05 + t * 0.9);
     this.direction.set(Math.cos(turn) * 1.05, 0.06 + Math.sin(turn) * 0.85, 0.58 + Math.sin(turn) * 0.2).normalize();
     u.uSunDir.value.copy(this.direction);

@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import type { Flowers } from './flowers';
 import { glow, speckle, stoneSurface } from './textures';
-import { clamp, ease, lerp, makeRng } from './util';
+import { clamp, ease, lerp, makeRng, smooth } from './util';
 import { farthest, type Place, type Wall } from './wall';
 
 export interface Find { place: Place; name: string; line: string; at: THREE.Vector3; piece: THREE.Group; found: boolean; shine: number }
@@ -142,8 +142,8 @@ export class Fireflies {
   private readonly col: THREE.BufferAttribute;
   private readonly seed: number[] = [];
 
-  constructor(kit: Kit) {
-    const count = kit.quality === 'low' ? 40 : 90;
+  constructor(kit: Kit, private readonly flowers: Flowers) {
+    const count = kit.quality === 'low' ? 60 : 150;
     const rand = makeRng(5);
     this.pos = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
     this.col = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
@@ -160,7 +160,18 @@ export class Fireflies {
     if (!this.points.visible) return;
     for (let i = 0; i < this.pos.count; i += 1) {
       const x = this.seed[i * 4]; const y = this.seed[i * 4 + 1]; const z = this.seed[i * 4 + 2]; const p = this.seed[i * 4 + 3];
-      this.pos.setXYZ(i, x + Math.sin(clock * 0.31 + p) * 1.2, y + Math.sin(clock * 0.47 + p * 2) * 0.6, z + Math.cos(clock * 0.27 + p) * 0.8);
+      let fx = x + Math.sin(clock * 0.31 + p) * 1.2;
+      let fy = y + Math.sin(clock * 0.47 + p * 2) * 0.6;
+      let fz = z + Math.cos(clock * 0.27 + p) * 0.8;
+      // Two in three come down to the flowers that have been grown, one to each: a full wall is a lit one.
+      const flower = i % 3 > 0 && i * 4 < this.flowers.total ? this.flowers.place(i * 4) : null;
+      if (flower) {
+        const near = smooth(0.1 + (i % 7) * 0.05, 0.55 + (i % 7) * 0.05, dusk);
+        fx = lerp(fx, flower.x + Math.sin(clock * 0.7 + p) * 0.16, near);
+        fy = lerp(fy, flower.y + 0.14 + Math.sin(clock * 0.9 + p * 2) * 0.09, near);
+        fz = lerp(fz, flower.z + 0.14 + Math.cos(clock * 0.6 + p) * 0.1, near);
+      }
+      this.pos.setXYZ(i, fx, fy, fz);
       const k = Math.pow(Math.max(0, Math.sin(clock * 0.9 + p * 3)), 2) * dusk * 1.7;
       this.col.setXYZ(i, k, k * 0.92, k * 0.36);
     }

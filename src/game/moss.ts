@@ -19,6 +19,53 @@ export interface MossUniforms {
   uTime: { value: number };
   /** 0 dry, 1 raining hard. */
   uWet: { value: number };
+  /** Rings of light that run out through the green: x, v, how far out, how strong. */
+  uRings: { value: THREE.Vector4[] };
+}
+
+const RINGS = 4;
+/** Reads the rings at a place on the wall, given as the field's own 0 to 1. */
+const RING_AT = `
+uniform vec4 uRings[ ${RINGS} ];
+float ringAt( vec2 at ) {
+  vec2 here = at * vec2( ${(SPAN * 2).toFixed(1)}, ${V_SPAN.toFixed(1)} ) - vec2( ${SPAN.toFixed(1)}, 0.0 );
+  float sum = 0.0;
+  for ( int i = 0; i < ${RINGS}; i ++ ) { float d = distance( here, uRings[ i ].xy ) - uRings[ i ].z; sum += exp( -d * d * 11.0 ) * uRings[ i ].w; }
+  return min( sum, 1.4 );
+}
+`;
+
+/** The moss answers what is done to it: a bright ring runs outward through the leaves. */
+export class Ripples {
+  private readonly each: Array<{ reach: number; pace: number; power: number; far: number }> = [];
+  private next = 0;
+
+  constructor(private readonly u: MossUniforms) {
+    for (let i = 0; i < RINGS; i += 1) this.each.push({ reach: 1, pace: 1, power: 0, far: 0 });
+  }
+
+  start(x: number, v: number, reach: number, power: number): void {
+    const i = this.next;
+    this.next = (i + 1) % RINGS;
+    const ring = this.each[i];
+    ring.reach = reach; ring.pace = 1.6 + reach * 0.9; ring.power = power; ring.far = 0.15;
+    this.u.uRings.value[i].set(x, v, ring.far, power);
+  }
+
+  clear(): void { this.each.forEach((ring, i) => { ring.power = 0; this.u.uRings.value[i].w = 0; }); }
+
+  /** calm: the rings are there, but faint. */
+  update(dt: number, calm: boolean): void {
+    this.each.forEach((ring, i) => {
+      if (ring.power <= 0) return;
+      ring.far += ring.pace * dt;
+      const left = 1 - ring.far / ring.reach;
+      if (left <= 0) ring.power = 0;
+      const at = this.u.uRings.value[i];
+      at.z = ring.far;
+      at.w = Math.max(0, left) * ring.power * (calm ? 0.35 : 1);
+    });
+  }
 }
 
 interface Wave { x: number; v: number; reach: number; at: number; pace: number }
@@ -180,6 +227,7 @@ export function wallMaterial(kit: Kit, u: MossUniforms): THREE.MeshStandardMater
     shader.uniforms.uMoss = u.uMoss;
     shader.uniforms.uGrain = u.uGrain;
     shader.uniforms.uWet = u.uWet;
+    shader.uniforms.uRings = u.uRings;
     shader.vertexShader = `attribute vec2 aField;\nvarying vec2 vField;\nvarying float vUp;\nuniform sampler2D uMoss;\n${shader.vertexShader}`.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
@@ -188,7 +236,7 @@ export function wallMaterial(kit: Kit, u: MossUniforms): THREE.MeshStandardMater
       vec4 seat = texture2D( uMoss, aField );
       transformed += objectNormal * smoothstep( 0.25, 0.9, seat.r ) * ( 0.03 + 0.14 * seat.g );`,
     );
-    shader.fragmentShader = `varying vec2 vField;\nvarying float vUp;\nuniform sampler2D uMoss;\nuniform sampler2D uGrain;\nuniform float uWet;\nfloat mossK;\nfloat wetK;\n${shader.fragmentShader}`
+    shader.fragmentShader = `varying vec2 vField;\nvarying float vUp;\nuniform sampler2D uMoss;\nuniform sampler2D uGrain;\nuniform float uWet;\nfloat mossK;\nfloat wetK;\n${RING_AT}${shader.fragmentShader}`
       .replace('#include <color_fragment>', `#include <color_fragment>
       vec4 field = texture2D( uMoss, vField );
       vec2 gr = texture2D( uGrain, vField * vec2( 18.0, 4.15 ) ).rg;
@@ -198,7 +246,8 @@ export function wallMaterial(kit: Kit, u: MossUniforms): THREE.MeshStandardMater
       vec3 thin = mix( vec3( 0.11, 0.12, 0.03 ), vec3( 0.26, 0.27, 0.07 ), gr.g );
       vec3 deep = mix( vec3( 0.03, 0.065, 0.012 ), vec3( 0.13, 0.22, 0.035 ), gr.g );
       vec3 green = mix( thin, deep, smoothstep( 0.1, 0.6, field.g ) ) + vec3( 0.1, 0.16, 0.02 ) * field.a;
-      diffuseColor.rgb = mix( diffuseColor.rgb, green, mossK );`)
+      float ring = ringAt( vField );
+      diffuseColor.rgb = mix( diffuseColor.rgb * ( 1.0 + ring * 0.7 ), green + vec3( 0.14, 0.2, 0.03 ) * ring, mossK );`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix( mix( roughnessFactor, 0.3, wetK * 0.85 ), 0.95, mossK );');
   };
   return material;
@@ -251,14 +300,16 @@ export function buildTufts(kit: Kit, wall: Wall, u: MossUniforms): { group: THRE
     shader.uniforms.uMoss = u.uMoss;
     shader.uniforms.uTime = u.uTime;
     shader.uniforms.uWet = u.uWet;
-    shader.vertexShader = `attribute vec3 aSeat;\nvarying vec3 vKind;\nvarying float vTip;\nuniform sampler2D uMoss;\nuniform float uTime;\nuniform float uWet;\n${shader.vertexShader}`.replace(
+    shader.uniforms.uRings = u.uRings;
+    shader.vertexShader = `attribute vec3 aSeat;\nvarying vec3 vKind;\nvarying float vTip;\nuniform sampler2D uMoss;\nuniform float uTime;\nuniform float uWet;\n${RING_AT}${shader.vertexShader}`.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
       vec4 seat = texture2D( uMoss, aSeat.xy );
+      float ring = ringAt( aSeat.xy );
       float up = smoothstep( 0.36, 0.95, seat.r );
-      vKind = vec3( seat.g, seat.a, aSeat.z );
+      vKind = vec3( seat.g, seat.a + ring * 0.9, aSeat.z );
       vTip = color.r;
-      transformed *= up * ( 0.62 + 0.6 * seat.g + 0.45 * aSeat.z );
+      transformed *= up * ( 0.62 + 0.6 * seat.g + 0.45 * aSeat.z ) * ( 1.0 + ring * 0.35 );
       float sway = sin( uTime * 1.4 + aSeat.x * 190.0 + aSeat.y * 40.0 ) * 0.09 + uWet * sin( uTime * 13.0 + aSeat.z * 60.0 ) * 0.06;
       transformed.x += transformed.y * sway;
       transformed.y += smoothstep( 0.25, 0.9, seat.r ) * ( 0.02 + 0.14 * seat.g ) - 0.012;
@@ -317,5 +368,5 @@ export function buildTufts(kit: Kit, wall: Wall, u: MossUniforms): { group: THRE
 }
 
 export function mossUniforms(kit: Kit, field: MossField): MossUniforms {
-  return { uMoss: { value: field.texture }, uGrain: { value: grain(kit, 51) }, uTime: { value: 0 }, uWet: { value: 0 } };
+  return { uMoss: { value: field.texture }, uGrain: { value: grain(kit, 51) }, uTime: { value: 0 }, uWet: { value: 0 }, uRings: { value: Array.from({ length: RINGS }, () => new THREE.Vector4()) } };
 }
